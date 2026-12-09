@@ -113,6 +113,9 @@ exclude = [
 
 [tool.coverage.run]
 branch = true
+omit = [
+    "src/acbox/tasker.py",
+]
 
 [tool.coverage.paths]
 source = [
