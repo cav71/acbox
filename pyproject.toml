@@ -75,7 +75,7 @@ Issues = "https://github.com/cav71/acbox"
 Documentation = "https://github.com/cav71/acbox"
 
 [project.scripts]
-acbox = "acbox.scripts.main:main"
+#acbox = "acbox.scripts.main:main"
 acbox-tomlcat = "acbox.toolbox.tomlcat:main"
 #acbox-toolbox = "acbox.toolbox.main:main"
 
