@@ -3,6 +3,7 @@ import dataclasses as dc
 import datetime as dt
 import functools
 import logging
+import sys
 import time
 from typing import Any, Callable
 
@@ -92,7 +93,7 @@ class Tasker:
                             stack.enter_context(progress)
                             progress.add_task(message, total=None)
                             stack.enter_context(contextlib.redirect_stdout(Writer(console, "| ")))
-                        stack.enter_context(patch_log(log, console))
+                        stack.enter_context(patch_log(self.log, console))
                         t0 = dt.datetime.now()
                         cond = skipif
                         if not callable(skipif):
@@ -138,6 +139,7 @@ class Tasker:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.DEBUG)
+    from acbox import run1
 
     log = logging.getLogger("main")
     task = Tasker(timed=True, disable=False, log=log)
@@ -146,8 +148,9 @@ if __name__ == "__main__":
     def fn1(arg):
         log.info("An intelligent error")
         time.sleep(1.5)
+        run1.runc([sys.executable, "tests/data/simple-script.py", "simple"])
 
-    # fn1("A")
+    fn1("A")
 
     @task("task 2")
     def fn2(arg):
@@ -155,7 +158,7 @@ if __name__ == "__main__":
         log.warning("xxx")
         time.sleep(1.5)
 
-    # fn2("B")
+    fn2("B")
 
     @task("task 3", skipif=False)  # lambda arg: arg == "C")
     def fn3(arg):
@@ -165,7 +168,7 @@ if __name__ == "__main__":
         time.sleep(1.5)
         log.warning("a warning")
 
-    # fn3("C")
+    fn3("C")
 
     @task("task 4")
     def fn4(arg):
@@ -173,6 +176,6 @@ if __name__ == "__main__":
         time.sleep(1.5)
         raise RuntimeError("blah")
 
-    # fn4("D")
+    fn4("D")
 
-    task.run(zip1=["A", "B", "C", "D"])
+    # task.run(zip1=["A", "B", "C", "D"])
