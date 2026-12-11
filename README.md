@@ -18,17 +18,52 @@
 pip install acbox
 ```
 
+### Cli
+```
+uv tool run git+https://github.com/cav71/acbox
+
+or
+uv tool run --from acbox acbox-tomlcat
+uv tool run --from git+https://github.com/cav71/acbox acbox-tomlcat
+```
+
+
 ### Helpers
 
-#### cli helper
-A cli wrapper modeled after click
-```python
-from argparse import Namespace
-from acbox import clickwrapper
+#### click helper
+A click extension
 
-@clickwrapper.command("fancy")
-def main(args: Namespace) -> None:
+```python
+import logging
+from collections.abc import Callable, Generator
+
+from acbox.click import DEFAULT_OPTIONS, ArgsType, MainFn, command, options
+
+log = logging.getLogger(__name__)
+
+@options()
+def add_arguments(fn: MainFn) -> MainFn:
+    fn = click.option("-a", type=int)(fn)
+    return fn
+
+@add_arguments.process
+def process_options(options: ArgsType) -> None:
+    options.a = (options.a or 1) * 99
+
+@add_arguments.contextmanager
+def app_wrapping(args: ArgsType) -> Generator[Callable, None, None]:
+    print("BEGIN")
+    def callback(*args, **kwargs):
+        print("END")
+    yield callback
+
+@command(options=[*DEFAULT_OPTIONS, add_arguments])
+def main(args: ArgsType) -> None:
+    log.info("an info level message")
     print(args)
+
+if __name__ == "__main__":
+    main()
 ```
 
 #### utilities
