@@ -47,14 +47,6 @@ class Key(ABC):
     def getkey(self, data: bytes) -> Key | None:
         return NotImplemented
 
-    @classmethod
-    def encryption(cls, instance):
-        breakpoint()
-        for subclass in cls.__subclasses__():
-            if isinstance(instance, subclass):
-                pass
-        pass
-
 
 @dc.dataclass
 class ParamikoKey(Key):
@@ -118,7 +110,7 @@ def lookup(path: None = None) -> list[PathKey]: ...
 def lookup(path: Path | str) -> None | PathKey: ...
 
 
-def lookup(path: Path | str | None = None) -> list[PathKey] | None | PathKey:
+def lookup(path: Path | str | None = None) -> list[PathKey] | PathKey | None:
     if not path:
         result = []
         for pub in Path("~/.ssh").expanduser().resolve().glob("*.pub"):
@@ -137,18 +129,30 @@ def paramiko_key_to_key(agent_key: AgentKey) -> ParamikoKey:
     return ParamikoKey(fernet_key, digest, agent_key=agent_key)
 
 
-def lookup_agent(comment_or_index: str | int = 0, agent: paramiko.Agent | None = None) -> ParamikoKey | None:
-    agent = agent or paramiko.Agent()
-    keys = agent.get_keys()
+@overload
+def lookup_agent(comment_or_index: None = None) -> list[ParamikoKey]: ...
 
-    key = None
+
+@overload
+def lookup_agent(comment_or_index: int) -> None | ParamikoKey: ...
+
+
+def lookup_agent(
+    comment_or_index: str | int | None = None, agent: paramiko.Agent | None = None
+) -> list[ParamikoKey] | ParamikoKey | None:
+    keys = (agent or paramiko.Agent()).get_keys()
+
     if isinstance(comment_or_index, int):
-        key = keys[comment_or_index] if comment_or_index < len(keys) else None
-    else:
-        for item in keys:
-            if comment_or_index == item.comment:
-                key = item
-    return paramiko_key_to_key(key) if key else None
+        return keys[comment_or_index] if comment_or_index < len(keys) else None
+
+    result = []
+    for item in keys:
+        if comment_or_index is None:
+            result.append(item)
+            break
+        if item.comment == comment_or_index:
+            result.append(item)
+    return [paramiko_key_to_key(key) for key in result] if result else None
 
 
 def encrypt(data: str, key: Key, path: Path | None = None) -> bytes:
@@ -185,13 +189,13 @@ else:
 
 class SecretPath(SecretPathBase):
     def __new__(cls, *args, **kwargs):
-        key = kwargs.pop("key", None)
+        key: Fernet | None = kwargs.pop("key", None)
         instance = super().__new__(cls, *args)
         instance.key = key
         return instance
 
     def __init__(self, *args, **kwargs):
-        kwargs.pop("key", None)
+        self.key = kwargs.pop("key", None) or self.key
         if sys.version_info < (3, 12):
             pass
         else:
@@ -225,4 +229,10 @@ class SecretPath(SecretPathBase):
         return ret
 
     def read_text(self, *args, **kwargs) -> str:
-        return decrypt(super().read_bytes(*args, **kwargs), self.key)  # type: ignore[attr-defined]
+        return decrypt(super().read_bytes(*args, **kwargs), self.key)
+
+    def write_text(self, data: str, *args, **kwargs) -> int:
+        if not self.key:
+            raise RuntimeError(f"no key defined for '{self}'")
+        encrypted = encrypt(data, self.key)
+        return super().write_bytes(encrypted)

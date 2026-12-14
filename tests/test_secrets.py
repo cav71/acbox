@@ -24,7 +24,7 @@ def keycmp(left, right):
 
 
 @pytest.fixture(scope="function")
-def roundtrip(resolver, tmp_path):
+def roundtrip(resolver):
 
     def callme(key):
         path = resolver.lookup("tomlcat.example.toml")
@@ -106,14 +106,14 @@ def test_paramiko_lookup_agent_key(agent):
     assert None is secrets.lookup_agent(9999, agent)
 
     # lookup by comment...
-    key = secrets.lookup_agent(COMMENT, agent)
+    (key,) = secrets.lookup_agent(COMMENT, agent)
     assert key.agent_key.comment == COMMENT
     assert re.search(f"^>enc-agent [a-fA-F0-9]+ {COMMENT}$", key.header())
 
 
 @pytest.mark.manual
 def test_paramiko_roundtrip(agent, roundtrip):
-    key = secrets.lookup_agent(COMMENT, agent)
+    (key,) = secrets.lookup_agent(COMMENT, agent)
     roundtrip(key)
 
 
@@ -123,7 +123,7 @@ def test_side_by_side(agent, resolver):
 
     with patch.object(Path, "expanduser", return_value=resolver.lookup("secrets")):
         (key1,) = secrets.lookup()
-    key2 = secrets.lookup_agent()
+    (key2,) = secrets.lookup_agent()
 
     encrypted1 = secrets.encrypt(data, key1)
     decrypted1 = secrets.decrypt(encrypted1, key1)
@@ -138,12 +138,38 @@ def test_side_by_side(agent, resolver):
     pytest.raises(InvalidToken, secrets.decrypt, encrypted2, key1)
 
 
-# def test_secretpath():
-#     path = secrets.SecretPath("blah", key=11)
-#     assert path.key == 11
-#
-#     path1 = path.expanduser()
-#     assert path.key == 11 and path1.key == 11
-#
-#     path2 = path1.resolve()
-#     assert path.key == 11 and path1.key == 11 and path2.key == 11
+@pytest.mark.agent
+def test_secretpath(resolver, agent, tmp_path):
+    path = secrets.SecretPath("blah", key=11)
+    assert path.key == 11
+
+    path = resolver.lookup("tomlcat.example.toml")
+    data = path.read_text()
+
+    with patch.object(Path, "expanduser", return_value=resolver.lookup("secrets")):
+        (key1,) = secrets.lookup()
+        (key2,) = secrets.lookup_agent()
+
+        epath1 = tmp_path / "encrypted1.dat"
+        secrets.SecretPath(epath1, key=key1).write_text(data)
+
+        epath2 = tmp_path / "encrypted2.dat"
+        secrets.SecretPath(epath2, key=key2).write_text(data)
+
+        # reading with the wrong key
+        pytest.raises(InvalidToken, secrets.SecretPath(epath1, key=key2).read_text)
+        data1 = secrets.SecretPath(epath1, key=key1).read_text()
+        assert data1 == data
+
+        pytest.raises(InvalidToken, secrets.SecretPath(epath2, key=key1).read_text)
+        data2 = secrets.SecretPath(epath2, key=key2).read_text()
+        assert data2 == data
+
+        # checking a slight different calling path
+        spath = secrets.SecretPath(epath1)
+        spath.key = key2
+        pytest.raises(InvalidToken, spath.read_text)
+
+        spath.key = key1
+        data1 = spath.read_text()
+        assert data1 == data
