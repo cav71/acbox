@@ -1,10 +1,18 @@
+from __future__ import annotations
+
 import base64
 import dataclasses as dc
 import hashlib
 import sys
+from abc import ABC, abstractmethod
 from pathlib import Path, PosixPath, WindowsPath
+from typing import ClassVar, overload
 
+import paramiko
 from cryptography.fernet import Fernet
+from paramiko.agent import AgentKey
+
+CHALLENGE = b"some-text-random-working-as-seed"
 
 
 def file_digest(path: Path) -> str:
@@ -14,27 +22,77 @@ def file_digest(path: Path) -> str:
 
 
 @dc.dataclass
-class Key:
-    key: bytes
+class Key(ABC):
+    key: Fernet
     digest: str
-    path: Path | None = None
-    TAG: str = ">enc"
+    _tag: ClassVar[str] = ">enc-agent"
 
-    @staticmethod
-    def is_encrypted(path: Path) -> bool:
-        with path.open("r") as fp:
-            return fp.read(len(Key.TAG)) == Key.TAG
+    @abstractmethod
+    def header(self) -> str:
+        return NotImplemented
+
+    def is_encrypted(self, data: bytes | str | Path) -> str | None:
+        content = (
+            data.read_bytes() if isinstance(data, Path) else data.encode("utf-8") if isinstance(data, str) else data
+        )
+        header = content.partition(b"\n")[0].decode("utf-8")
+        if header.count(" ") < 2:
+            return None
+        tag, _, rest = header.partition(" ")
+        if tag != self._tag:
+            return None
+        return rest
+
+    @abstractmethod
+    def getkey(self, data: bytes) -> Key | None:
+        return NotImplemented
+
+    @classmethod
+    def encryption(cls, instance):
+        breakpoint()
+        for subclass in cls.__subclasses__():
+            if isinstance(instance, subclass):
+                pass
+        pass
+
+
+@dc.dataclass
+class ParamikoKey(Key):
+    agent_key: AgentKey
+    _tag: ClassVar[str] = ">enc-agent"
 
     def header(self) -> str:
-        return f"{Key.TAG} {self.digest} {self.path}"
+        return f"{self._tag} {self.digest} {self.agent_key.comment}"
 
-    def match(self, header: bytes) -> bool | None:
-        if not (self.key and header.startswith(Key.TAG.encode("utf-8"))):
+    def getkey(self, data: bytes) -> Key | None:
+        if not (rest := self.is_encrypted(data)):
             return None
-        return header.startswith(f"{Key.TAG} {self.digest}".encode("utf-8"))
+
+        digest, _, rest = rest.partition(" ")
+        for key in paramiko.Agent().get_keys():
+            if digest == hashlib.sha256(key.asbytes()).hexdigest():
+                return paramiko_key_to_key(key)
 
 
-def read_key(path: Path) -> Key | None:
+@dc.dataclass
+class PathKey(Key):
+    path: Path | None
+    _tag: ClassVar[str] = ">enc"
+
+    def header(self) -> str:
+        return f"{self._tag} {self.digest} {self.path}"
+
+    def getkey(self, data: bytes) -> Key | None:
+        if not (rest := self.is_encrypted(data)):
+            return None
+
+        digest, _, rest = rest.partition(" ")
+        for key in lookup():
+            if self.path and (found := read_key(self.path)) and (found.digest == digest):
+                return key
+
+
+def read_key(path: Path) -> PathKey | None:
     lines: list[str] | None = None
     for line in path.read_text().split("\n"):
         if line == "-----BEGIN OPENSSH PRIVATE KEY-----" and lines is None:
@@ -47,25 +105,54 @@ def read_key(path: Path) -> Key | None:
                     raise RuntimeError("short key in path", path)
                 key = base64.urlsafe_b64encode(hashlib.sha256(result.encode("utf-8")).digest())
                 digest = file_digest(path)
-                return Key(key, digest, path)
+                return PathKey(Fernet(key), digest, path)
             lines.append(line)
     return None
 
 
-def lookup(path: Path | str | None = None) -> Key | None:
-    path = Path(path or Path("~/.ssh").expanduser().resolve())
-    if path.is_file():
-        return read_key(path)
+@overload
+def lookup(path: None = None) -> list[PathKey]: ...
 
-    for source in path.glob("*.pub"):
-        if not (keypath := source.with_suffix("")).exists():
-            continue
-        if key := read_key(keypath):
-            return key
+
+@overload
+def lookup(path: Path | str) -> None | PathKey: ...
+
+
+def lookup(path: Path | str | None = None) -> list[PathKey] | None | PathKey:
+    if not path:
+        result = []
+        for pub in Path("~/.ssh").expanduser().resolve().glob("*.pub"):
+            if key := read_key(pub.with_suffix("")):
+                result.append(key)
+        return result
+
+    return read_key(Path(path))
+
+
+def paramiko_key_to_key(agent_key: AgentKey) -> ParamikoKey:
+    signature = agent_key.sign_ssh_data(CHALLENGE)
+    derived_key = hashlib.sha256(signature).digest()
+    fernet_key = Fernet(base64.urlsafe_b64encode(derived_key))
+    digest = hashlib.sha256(agent_key.asbytes()).hexdigest()
+    return ParamikoKey(fernet_key, digest, agent_key=agent_key)
+
+
+def lookup_agent(comment_or_index: str | int = 0, agent: paramiko.Agent | None = None) -> ParamikoKey | None:
+    agent = agent or paramiko.Agent()
+    keys = agent.get_keys()
+
+    key = None
+    if isinstance(comment_or_index, int):
+        key = keys[comment_or_index] if comment_or_index < len(keys) else None
+    else:
+        for item in keys:
+            if comment_or_index == item.comment:
+                key = item
+    return paramiko_key_to_key(key) if key else None
 
 
 def encrypt(data: str, key: Key, path: Path | None = None) -> bytes:
-    cypher = Fernet(key.key)
+    cypher = key.key
     result = key.header().encode("utf-8")
     result += b"\n"
     result += cypher.encrypt(data.encode("utf-8"))
@@ -78,11 +165,11 @@ def decrypt(content: bytes, key: Key | None) -> str:
     if not key:
         return content.decode("utf-8")
     header, _, data = content.partition(b"\n")
-    if header and (match := key.match(header)) is False:
-        raise RuntimeError("no encrypted or matching header")
-    if match is None:
-        return (b"\n".join([header, data])).decode("utf-8")
-    cypher = Fernet(key.key)
+    # if header and (match := key.match(header)) is False:
+    #    raise RuntimeError("no encrypted or matching header")
+    # if match is None:
+    #    return (b"\n".join([header, data])).decode("utf-8")
+    cypher = key.key
     return cypher.decrypt(data).decode("utf-8")
 
 
