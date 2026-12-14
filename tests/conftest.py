@@ -17,6 +17,10 @@ def pytest_collection_modifyitems(config, items):
         # expr = Expression.compile(markexpr)
         if "manual" not in markexpr:
             config.option.markexpr = f"{config.option.markexpr} and not manual"
+
+        if "agent" not in markexpr:
+            config.option.markexpr = f"{config.option.markexpr} and not agent"
+
         if markexpr == "all":
             config.option.markexpr = ""
     else:
