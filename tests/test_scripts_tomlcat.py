@@ -1,6 +1,6 @@
 import pytest
 
-from acbox.toolbox import tomlcat
+from acbox.scripts import tomlcat
 
 
 def test_tget(resolver):
