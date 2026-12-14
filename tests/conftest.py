@@ -11,6 +11,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 from support.loaders import resolver  # noqa: F401
 
 
+def pytest_configure(config):
+    if not config.getoption("-m"):
+        config.option.markexpr = "not manual and not agent"
+
+
 def pytest_collection_modifyitems(config, items):
     # -m all | -m manual |
     if markexpr := config.getoption("-m"):
@@ -23,5 +28,3 @@ def pytest_collection_modifyitems(config, items):
 
         if markexpr == "all":
             config.option.markexpr = ""
-    else:
-        config.option.markexpr = "not manual"
