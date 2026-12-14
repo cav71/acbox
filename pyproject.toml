@@ -77,7 +77,7 @@ Documentation = "https://github.com/cav71/acbox"
 
 [project.scripts]
 acbox = "acbox.scripts.main:main"
-acbox-tomlcat = "acbox.toolbox.tomlcat:main"
+acbox-tomlcat = "acbox.scripts.tomlcat:main"
 #acbox-toolbox = "acbox.toolbox.main:main"
 
 [tool.ruff]

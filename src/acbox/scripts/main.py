@@ -3,7 +3,7 @@ import sys
 MAP = {
     # name: (path, function)
     "info": ("info", "main"),
-    "tomlcat": ("acbox.toolbox.tomlcat", "main"),
+    "tomlcat": ("tomlcat", "main"),
     "packer": ("acbox.toolbox.packer", "main"),
 }
 
