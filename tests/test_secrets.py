@@ -70,7 +70,7 @@ def test_read_path_key(resolver):
     key = secrets.read_key(path)
 
     assert isinstance(key, secrets.Key)
-    assert re.search(f"^>enc [a-fA-F0-9]+ {re.escape(path)}$", key.header())
+    assert re.search(f"^>enc [a-fA-F0-9]+ {re.escape(str(path))}$", key.header())
 
     assert keycmp(
         {
