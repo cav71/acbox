@@ -172,7 +172,8 @@ def main(args: ArgsType) -> None:
     """reads data stored in a .toml file and dump values in a different format
 
     Eg.
-        acbox-tomlcat -k some-key secrets.toml
+
+        \bacbox-tomlcat -k some-key secrets.toml
     """
     if args.encrypt:
         if key := secrets.lookup(args.encrypted_path):
