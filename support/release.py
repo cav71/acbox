@@ -46,12 +46,12 @@ def fixversion(path: Path, version: str) -> None:
         if re.search(r"^\s*version\s*=", line):
             replace.append(lineno)
     if len(replace) != 1:
-        raise click.BadParameter(f"cannot find version in {path}")
-    lines[lineno] = f'version = "{version}"'
+        raise click.BadParameter(f"invalid number of lines with version in {path} (found {len(replace)})")
+    lines[replace[0]] = f'version = "{version}"'
     path.write_text("\n".join(lines))
 
 
-def runc(cmd: list[str], dryrun: bool) -> None:
+def runc(cmd: list[str] | list[str | Path], dryrun: bool) -> None:
     if dryrun:
         print(cmd)
     else:
@@ -88,7 +88,7 @@ def main(args: ArgsType) -> None:
 
     fixversion(path, version2)
 
-    cmd = ["git", "commit", "-m", "version bump"]
+    cmd = ["git", "commit", "-m", "version bump", str(path)]
     runc(cmd, args.dryrun)
 
     cmd = ["git", "push"]
