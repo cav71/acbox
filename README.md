@@ -37,6 +37,7 @@ A click extension
 import logging
 from collections.abc import Callable, Generator
 
+import click
 from acbox.click import DEFAULT_OPTIONS, ArgsType, MainFn, command, options
 
 log = logging.getLogger(__name__)
