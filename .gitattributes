@@ -1,0 +1,6 @@
+# Mark binary files to prevent line ending conversion
+*.pem binary
+*.key binary
+*.pub binary
+*.crt binary
+*.cer binary
