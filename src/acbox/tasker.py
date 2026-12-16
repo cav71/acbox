@@ -3,6 +3,7 @@ import dataclasses as dc
 import datetime as dt
 import functools
 import logging
+import random
 import sys
 import time
 from typing import Any, Callable
@@ -55,15 +56,39 @@ def patch_log(log: logging.Logger, console: Console | None = None):
         log.propagate = propagate
 
 
+def console_printer(*args, **kwargs):
+    console = kwargs.pop("console", None)
+    text = Text.assemble(*args, **kwargs)
+    if console:
+        getattr(console, "print", console)(text)
+        return
+
+    console = Console(force_terminal=True)
+    with console.capture() as capture:
+        console.print(text, end="")
+    text = capture.get()
+    if console is False:
+        print(text)
+    else:
+        return text
+
+
 @dc.dataclass(slots=True)
 class Tasker:
     log: logging.Logger | None = None
     disable: bool = False
     timed: bool = False
+    warn: Callable[[str], None] | None = None
+    info: Callable[[str], None] | None = None
+    error: Callable[[str], None] | None = None
+
     _message_max_width: int = 0
     _callables: list[Callable] = dc.field(default_factory=list)
 
     class Skip(Exception):
+        pass
+
+    class Failure(Exception):
         pass
 
     def __call__(self, message, *args, **kwargs):
@@ -77,10 +102,10 @@ class Tasker:
             def _fn(*args1, **kwargs1):
                 nonlocal disable, timed, skipif
                 console = None
-                status = None
                 if not disable:
                     console = Console(stderr=True, theme=THEME)
 
+                ret = None
                 with contextlib.ExitStack() as stack:
                     try:
                         if console:
@@ -93,6 +118,8 @@ class Tasker:
                             stack.enter_context(progress)
                             progress.add_task(message, total=None)
                             stack.enter_context(contextlib.redirect_stdout(Writer(console, "| ")))
+                        else:
+                            print(f"◯ {message:{self._message_max_width + 2}}")
                         stack.enter_context(patch_log(self.log, console))
                         t0 = dt.datetime.now()
                         cond = skipif
@@ -103,24 +130,38 @@ class Tasker:
 
                         if cond(*args1, **kwargs1):
                             raise self.Skip
+
+                        def warn(msg, console):
+                            console_printer(("+", "yellow"), (f"  {msg}",), console=console)
+
+                        self.warn = functools.partial(warn, console=console)
+
+                        def info(msg, console):
+                            console_printer(("!", "green"), (f"  {msg}",), console=console)
+
+                        self.info = functools.partial(info, console=console)
+
+                        def error(msg, abort=False, console=None):
+                            if abort:
+                                raise self.Failure(msg)
+                            console_printer(("*", "red"), (f"  {msg}",), console=console)
+
+                        self.error = functools.partial(error, console=console)
+
                         ret = fn(*args1, **kwargs1)
                     except self.Skip:
-                        if console:
-                            deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
-                            status = Text.assemble(("⦾", "yellow"), (f"  skipped [{message}]{deltastring}"))
-                            console.print(status)
-                        ret = None
+                        deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
+                        console_printer(("⦾", "yellow"), (f"  skipped [{message}]{deltastring}"), console=console)
+                    except self.Failure as exc:
+                        deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
+                        console_printer(("✘", "red"), (f"  failed [{exc.args[0]}]{deltastring}"), console=console)
                     except Exception:
-                        if console:
-                            deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
-                            status = Text.assemble(("✘", "red"), (f"  failed [{message}]{deltastring}"))
-                            console.print(status)
+                        deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
+                        console_printer(("✘", "red"), (f"  failed [{message}]{deltastring}"), console=console)
                         raise
                     else:
-                        if console:
-                            deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
-                            status = Text.assemble(("✔", "green"), (f"  completed [{message}]{deltastring}"))
-                            console.print(status)
+                        deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
+                        console_printer(("✔", "green"), (f"  completed [{message}]{deltastring}"), console=console)
                     return ret
 
             self._callables.append(_fn)
@@ -137,7 +178,7 @@ class Tasker:
                 call(*args, **kwargs)
 
 
-if __name__ == "__main__":
+def testme():
     logging.basicConfig(level=logging.DEBUG)
     from acbox import run1
 
@@ -156,11 +197,12 @@ if __name__ == "__main__":
     def fn2(arg):
         print(f"fn2({arg=})")
         log.warning("xxx")
-        time.sleep(1.5)
+        task.warn("there's been a warning")
+        time.sleep(2.5)
 
     fn2("B")
 
-    @task("task 3", skipif=False)  # lambda arg: arg == "C")
+    @task("task 3", skipif=True)  # lambda arg: arg == "C")
     def fn3(arg):
         log.debug("a debug")
         time.sleep(1.5)
@@ -170,12 +212,31 @@ if __name__ == "__main__":
 
     fn3("C")
 
-    @task("task 4")
-    def fn4(arg):
+    @task("task 4 with subtasks")
+    def fn4():
+        for i in range(10):
+            idx = random.randint(0, 2)
+            {
+                0: task.info,
+                1: task.warn,
+                2: task.error,
+            }[idx](f"message no. {i} - {idx}")
+            time.sleep(1.2)
+
+    fn4()
+
+    @task("task 5")
+    def fn5(arg):
         log.debug("started a failing task")
         time.sleep(1.5)
         raise RuntimeError("blah")
 
-    fn4("D")
+    fn5("D")
 
     # task.run(zip1=["A", "B", "C", "D"])
+
+
+if __name__ == "__main__":
+    testme()
+    # console = Console(stderr=True, theme=THEME)
+    # console_printer(("hi", "red"), (" antonio", "green"), ("!", "white"), console=console)
