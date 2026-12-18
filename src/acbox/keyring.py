@@ -1,4 +1,4 @@
-# enable with: PYTHON_KEYRING+BACKEND=acbox.keyring.Keyring
+# enable with: PYTHON_KEYRING_BACKEND=acbox.keyring.Keyring
 # git config --global credential.helper acbox
 import json
 from typing import TypeAlias, TypedDict
