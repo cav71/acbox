@@ -67,10 +67,12 @@ def parse_cli(allowed: set[str] | list[str]) -> str:
     return sys.argv[1]
 
 
+# test:
+#  echo -e "protocol=https\nhost=github.com" | KTRACE=1 git-credential-acbox get
 def git_credential_helper():
     mode = parse_cli({"get", "store", "erase"})
-
     params = dict([l1.strip() for l1 in line.split("=")] for line in sys.stdin if line.strip())
+    trace(f"=> {mode=}", params)
 
     username = params.get("usernane", os.getenv("USER"))
     service = f"{params['protocol']}://{params['host']}"
@@ -83,7 +85,7 @@ def git_credential_helper():
                 if password := ring.get_password(service, name):
                     username = name
                     break
-            trace(f"get: {service} | {username} | {password and '****'}")
+            trace(f"keyring: {service} | {username} | {password and '****'}")
 
         case "store":
             # sucesfully authenticated
@@ -94,11 +96,13 @@ def git_credential_helper():
             pass
 
 
+# test:
+#  echo -e "docker.io" | KTRACE=1 docker-credential-acbox get
 def docker_credential_helper():
     mode = parse_cli({"get", "start"})
     payload = sys.stdin.read().strip()
 
-    trace(f"got {mode=} {payload=}")
+    trace(f"=> {mode=} {payload=}")
 
     ring = Keyring()
     data = ring.load()
