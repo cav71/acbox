@@ -1,11 +1,14 @@
 # enable with: PYTHON_KEYRING_BACKEND=acbox.keyring.Keyring
 # git config --global credential.helper acbox
 import json
+import os
+import sys
 from typing import TypeAlias, TypedDict
 
 from keyring.backend import KeyringBackend
 
 from . import secrets
+from .ureporting import indent
 
 
 class PasswordEntry(TypedDict):
@@ -23,7 +26,7 @@ class Keyring(KeyringBackend):
         self.path.key = secrets.lookup()
 
     def load(self) -> Payload:
-        return json.loads(self.path.read_text())
+        return json.loads(self.path.read_text()) if self.path.exists() else {}
 
     def save(self, data: Payload) -> None:
         self.path.write_text(json.dumps(data))
@@ -44,3 +47,85 @@ class Keyring(KeyringBackend):
         if service in data and username in data[service]:
             del data[service][username]
         self.save(data)
+
+
+def trace(msg: str, data: dict | None = None, pre: str = "   |") -> None:
+    if os.getenv("KTRACE", "").upper() not in {"1", "TRUE"}:
+        return
+    txt = f"\033[33m{msg}\033[0m"
+    if data is not None:
+        dtxt = indent(json.dumps(data, indent=2), pre)
+        txt += f"\n\033[33m{dtxt}\033[0m"
+    print(txt, file=sys.stderr)
+
+
+def parse_cli(allowed: set[str] | list[str]) -> str:
+    if len(sys.argv) < 2:
+        raise RuntimeError(f"required an argument as '{', '.join(allowed)}'")
+    if sys.argv[1] not in allowed:
+        raise RuntimeError(f"invalid argument '{sys.argv[1]}'")
+    return sys.argv[1]
+
+
+def git_credential_helper():
+    mode = parse_cli({"get", "store", "erase"})
+
+    params = dict([l1.strip() for l1 in line.split("=")] for line in sys.stdin if line.strip())
+
+    username = params.get("usernane", os.getenv("USER"))
+    service = f"{params['protocol']}://{params['host']}"
+    ring = Keyring()
+
+    match mode:
+        case "get":
+            password = None
+            for name in [username, "__gitlab_token__", "__git_token__"]:
+                if password := ring.get_password(service, name):
+                    username = name
+                    break
+            trace(f"get: {service} | {username} | {password and '****'}")
+
+        case "store":
+            # sucesfully authenticated
+            # password = params.get("password")
+            pass
+        case "erase":
+            # delete credentials if auth fails
+            pass
+
+
+def docker_credential_helper():
+    mode = parse_cli({"get", "start"})
+    payload = sys.stdin.read().strip()
+
+    trace(f"got {mode=} {payload=}")
+
+    ring = Keyring()
+    data = ring.load()
+
+    candidates = []
+    for service in data:
+        if service != payload:
+            continue
+        for username in data[service]:
+            if password := ring.get_password(service, username):
+                candidates.append((username, password))
+    trace(f"=> found {len(candidates)} credentials", candidates)
+
+    result = None
+    if mode == "get" and candidates:
+        username, password = candidates[0]
+        result = {"ServerURL": payload, "Username": username, "Secret": password}
+    elif mode == "store":
+        pdata = json.loads(payload)
+        ring.set_password(pdata["ServerURL"], pdata["Username"], pdata["Secret"])
+
+    if result is not None:
+        trace("<= returning", result)
+        print(json.dump(result))
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    pass

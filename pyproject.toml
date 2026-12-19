@@ -32,6 +32,7 @@ dependencies = [
     "darkdetect",
 #    "filetype",
     "humanize",
+    "keyring",
     "paramiko",
     "rich",
 #    "pydantic",
@@ -78,6 +79,8 @@ Documentation = "https://github.com/cav71/acbox"
 [project.scripts]
 acbox = "acbox.scripts.main:main"
 acbox-tomlcat = "acbox.scripts.tomlcat:main"
+git-credential-acbox = "acbox.keyring:git_credential_helper"
+docker-credential-acbox = "acbox.keyring:docker_credential_helper"
 #acbox-toolbox = "acbox.toolbox.main:main"
 
 [tool.ruff]
