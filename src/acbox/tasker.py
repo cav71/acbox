@@ -67,10 +67,9 @@ def console_printer(*args, **kwargs):
     with console.capture() as capture:
         console.print(text, end="")
     text = capture.get()
-    if console is False:
+    if console is not False:
         print(text)
-    else:
-        return text
+    return text
 
 
 @dc.dataclass(slots=True)
@@ -155,6 +154,7 @@ class Tasker:
                     except self.Failure as exc:
                         deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
                         console_printer(("✘", "red"), (f"  failed [{exc.args[0]}]{deltastring}"), console=console)
+                        sys.exit(1)
                     except Exception:
                         deltastring = f" elapsed {humanize.naturaldelta(dt.datetime.now() - t0)}" if timed else ""
                         console_printer(("✘", "red"), (f"  failed [{message}]{deltastring}"), console=console)

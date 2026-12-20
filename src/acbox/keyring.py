@@ -68,7 +68,7 @@ def parse_cli(allowed: set[str] | list[str]) -> str:
 
 
 # test:
-#  echo -e "protocol=https\nhost=github.com" | KTRACE=1 git-credential-acbox get
+#   echo -e "protocol=https\nhost=github.com" | KTRACE=1 git-credential-acbox get
 def git_credential_helper():
     mode = parse_cli({"get", "store", "erase"})
     params = dict([l1.strip() for l1 in line.split("=")] for line in sys.stdin if line.strip())
@@ -97,7 +97,7 @@ def git_credential_helper():
 
 
 # test:
-#  echo -e "docker.io" | KTRACE=1 docker-credential-acbox get
+#   echo -e "docker.io" | KTRACE=1 docker-credential-acbox get
 def docker_credential_helper():
     mode = parse_cli({"get", "start"})
     payload = sys.stdin.read().strip()
@@ -132,4 +132,18 @@ def docker_credential_helper():
 
 
 if __name__ == "__main__":
-    pass
+    ring = Keyring()
+    match parse_cli({"ls", "list", "cat"}):
+        case "cat":
+            print(f"> {ring.path}")
+            print(json.dumps(ring.load(), indent=2))
+        case "ls" | "list":
+            result = []
+            width = 0
+            data = ring.load()
+            for service in data:
+                for username in data[service]:
+                    result.append((service, username))
+                    width = max(width, len(service))
+            for index, (service, username) in enumerate(result):
+                print(f"{index:>3}, {service:{width}} | {username}")
