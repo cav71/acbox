@@ -96,7 +96,7 @@ def bump(version: list[int], mode: str) -> list[int]:
 @command(options=[*DEFAULT_OPTIONS, add_arguments])
 def main(args: ArgsType) -> None:
     """create all the release steps."""
-    # raise_if_modified()
+    raise_if_modified()
 
     # first we get the local version
     pyproject = Pyproject(Path("pyproject.toml"))
