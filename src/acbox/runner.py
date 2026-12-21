@@ -4,6 +4,7 @@ import contextlib
 import dataclasses as dc
 import logging
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Generator
@@ -77,7 +78,7 @@ class Runner:
         if self.exe:
             fullargs = [*mkpaths(self.exe), *fullargs]
 
-        log.debug("%srun: %s", "(dry-run) " if dryrun else "", " ".join(fullargs))
+        log.debug("%srun: %s", "(dry-run) " if dryrun else "", subprocess.list2cmdline(fullargs))
         if dryrun:
             return None
         return runc(fullargs, stdout=stdout, stderr=stderr, overrides=overrides, cwd=cwd)[0]
