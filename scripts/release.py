@@ -5,6 +5,7 @@
 # ]
 # ///
 import dataclasses as dc
+import difflib
 import logging
 import re
 import subprocess
@@ -17,6 +18,10 @@ from acbox.click import DEFAULT_OPTIONS, ArgsType, MainFn, command, options
 from acbox.runner import Runner
 
 log = logging.getLogger(__name__)
+
+
+def indent(txt: str, pre: str, first: str | None = None) -> str:
+    return (pre if first is None else first) + txt.replace("\n", "\n" + pre)
 
 
 @dc.dataclass
@@ -48,11 +53,16 @@ class Pyproject:
         elif found > 1:
             raise RuntimeError(f"multiple version lines {found} in {self.path}")
 
-    def save(self, version: str):
+    def save(self, version: str, dryrun: bool = False):
         newlines = [f'version = "{version}"' if line.version() else line.line for line in self._lines]
-        while not newlines[-1]:
-            newlines.pop()
-        self.path.write_text("\n".join(newlines))
+        if dryrun:
+            oldlines = [line.line for line in self._lines]
+            delta = difflib.unified_diff(
+                oldlines, newlines, fromfile=str(self.path), tofile=str(self.path), lineterm=""
+            )
+            print(indent("\n".join(delta), "| "))
+        else:
+            self.path.write_text("\n".join(newlines))
 
 
 @options()
@@ -103,7 +113,7 @@ def main(args: ArgsType) -> None:
     snextversion = ".".join(str(i) for i in newversion)
     print(f"will release '{sversion}' and move onto '{snextversion}'")
 
-    run = Runner(verbose=args.loglevel > 1, dryrun=args.dryrun)
+    run = Runner(verbose=args.loglevel > 1, dryrun=args.dryrun or not args.commit)
 
     # first tagging the code
     run(["git", "commit", "-m", f"release v{sversion}", "--allow-empty"])
@@ -113,7 +123,7 @@ def main(args: ArgsType) -> None:
     run(["git", "push", "origin", f"v{sversion}"])
 
     # fixing version line
-    pyproject.save(snextversion)
+    pyproject.save(snextversion, dryrun=args.dryrun or not args.commit)
     run(["git", "commit", "-m", "version bump", str(pyproject.path)])
     run(["git", "push"])
 
