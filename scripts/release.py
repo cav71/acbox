@@ -116,7 +116,7 @@ def main(args: ArgsType) -> None:
     run(["git", "tag", "-m", "release", f"v{sversion}"])
 
     # push the tag
-    run(["git", "push", "origin", f"v{version}"])
+    run(["git", "push", "origin", f"v{sversion}"])
 
     # fixing version line
     pyproject.save(snextversion)
