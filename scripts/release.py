@@ -8,14 +8,8 @@ import dataclasses as dc
 import logging
 import re
 import subprocess
-import sys
 from pathlib import Path
 from typing import ClassVar
-
-if sys.version_info >= (3, 11):
-    pass
-else:
-    pass  # type: ignore[import-not-found, unused-ignore]
 
 import click
 
