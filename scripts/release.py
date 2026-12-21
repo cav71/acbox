@@ -1,26 +1,70 @@
 #!/usr/bin/env python3
-
-"""make a release"""
 # /// script
 # dependencies = [
 # "acbox",
 # ]
 # ///
-
+import dataclasses as dc
 import logging
 import re
 import subprocess
-from argparse import Namespace
+import sys
 from pathlib import Path
+from typing import ClassVar
 
-import acbox.clickwrapper as cw
+if sys.version_info >= (3, 11):
+    pass
+else:
+    pass  # type: ignore[import-not-found, unused-ignore]
+
+import click
+
+from acbox.click import DEFAULT_OPTIONS, ArgsType, MainFn, command, options
+from acbox.runner import Runner
 
 log = logging.getLogger(__name__)
 
 
-def add_arguments(fn: cw.MainFn) -> cw.MainFn:
-    fn = cw.click.argument("mode", type=cw.click.Choice(["major", "minor", "micro"]))(fn)
-    fn = cw.click.option("--commit", is_flag=True)(fn)
+@dc.dataclass
+class Line:
+    line: str
+    lineno: int
+    expr: ClassVar[re.Pattern] = re.compile(r"""^\s*version\s*=\s*(["'])(?P<version>\d+\.\d+\.\d+)\1""")
+
+    def version(self):
+        if match := self.expr.search(self.line):
+            return match.group("version")
+        return ""
+
+
+@dc.dataclass
+class Pyproject:
+    path: Path
+    version: str = ""
+    _lines: list[Line] = dc.field(default_factory=list)
+
+    def __post_init__(self):
+        for lineno, line in enumerate(self.path.read_text().split("\n")):
+            self._lines.append(Line(line, lineno))
+            if version := self._lines[-1].version():
+                self.version = version
+        found = sum(bool(line.version()) for line in self._lines)
+        if not found:
+            raise RuntimeError(f"cannot find a version line in {self.path}")
+        elif found > 1:
+            raise RuntimeError(f"multiple version lines {found} in {self.path}")
+
+    def save(self, version: str):
+        newlines = [f'version = "{version}"' if line.version() else line.line for line in self._lines]
+        while not newlines[-1]:
+            newlines.pop()
+        self.path.write_text("\n".join(newlines))
+
+
+@options()
+def add_arguments(fn: MainFn) -> MainFn:
+    fn = click.argument("mode", type=click.Choice(["major", "minor", "micro"]))(fn)
+    fn = click.option("--commit", is_flag=True)(fn)
     return fn
 
 
@@ -36,16 +80,6 @@ def raise_if_modified():
         raise RuntimeError(f"found modifications:\n{txt}")
 
 
-def get_pyproject(path: Path) -> tuple[list[tuple[int, str]], dict]:
-    lines = []
-    data = {}
-    for index, line in enumerate(path.read_text().split("\n")):
-        lines.append((index, line))
-        if re.search(r"^version\s*=", line):
-            data["version"] = (index, line.partition("=")[2].strip().replace('"', "").replace("'", ""))
-    return lines, data
-
-
 def bump(version: list[int], mode: str) -> list[int]:
     index = {
         "major": 0,
@@ -59,53 +93,35 @@ def bump(version: list[int], mode: str) -> list[int]:
     return result
 
 
-@cw.command("fancy", add_arguments)
-def main(args: Namespace) -> None:
-    raise_if_modified()
+@command(options=[*DEFAULT_OPTIONS, add_arguments])
+def main(args: ArgsType) -> None:
+    """create all the release steps."""
+    # raise_if_modified()
 
     # first we get the local version
-    pyproject = Path("pyproject.toml")
-    lines, data = get_pyproject(pyproject)
+    pyproject = Pyproject(Path("pyproject.toml"))
+    sversion = pyproject.version
+    log.debug("found version '%s'", sversion)
+    if len(version := [int(v) for v in sversion.split(".")]) != 3:
+        raise click.BadParameter(f"cannot handle version '{version}'")
 
-    lineno, sversion = data["version"]
-    version = [int(v) for v in sversion.split(".")]
+    newversion = bump(version, args.mode)
+    snextversion = ".".join(str(i) for i in newversion)
+    print(f"will release '{sversion}' and move onto '{snextversion}'")
 
-    nextversion = bump(version, args.mode)
-    snextversion = ".".join(str(v) for v in nextversion)
-
-    print(f"will release '{sversion}', and move onto '{snextversion}'")
-
-    while (ask := input("Ok to proceed? y|N ")) or True:
-        if ask.upper() in {"Y", "YES"}:
-            break
-        elif ask.upper() in {"", "N", "NO"}:
-            return
-
-    def run(arguments: list[str | Path]) -> None:
-        cmdline = [str(a) for a in arguments]
-        if args.commit:
-            subprocess.check_call(cmdline)
-        else:
-            print("dry run:", " ".join(cmdline))
+    run = Runner(verbose=args.loglevel > 1, dryrun=args.dryrun)
 
     # first tagging the code
     run(["git", "commit", "-m", f"release v{sversion}", "--allow-empty"])
     run(["git", "tag", "-m", "release", f"v{sversion}"])
 
-    newline = lineno, f'version = "{snextversion}"'
-    print(f"| changing line @ {lineno}")
-    print(f"|   {lines[lineno][1]}")
-    print(f"|   {newline[1]}")
-    lines[lineno] = newline
+    # push the tag
+    run(["git", "push", "origin", f"v{version}"])
 
-    # updating pyproject
-    if args.commit:
-        pyproject.write_text("\n".join(line[1] for line in lines))
-    run(["git", "commit", "-m", f"release bump {sversion} -> {snextversion}", pyproject])
-
-    # pushing it out
-    run(["git", "push", "origin", f"v{sversion}"])
-    run(["git", "push", "origin", "HEAD"])
+    # fixing version line
+    pyproject.save(snextversion)
+    run(["git", "commit", "-m", "version bump", str(pyproject.path)])
+    run(["git", "push"])
 
 
 if __name__ == "__main__":
