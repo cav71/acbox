@@ -30,6 +30,14 @@ class InvalidKeyError(SecretException):
     pass
 
 
+class NoKeyError(InvalidKeyError):
+    pass
+
+
+class TooManyKeysError(InvalidKeyError):
+    pass
+
+
 @dc.dataclass
 class Key(ABC):
     key: Fernet
@@ -128,7 +136,7 @@ def lookup(path: None = None) -> list[PathKey]: ...
 
 def lookup(path: Path | str | None = None) -> list[PathKey] | PathKey | None:
     if not path:
-        kpath = Path(os.getenv("KPATH", "~/.ssh")).expanduser().resolve()
+        kpath = Path(os.getenv("ACBOX_SSH_PATH", "~/.ssh")).expanduser().resolve()
         result = []
         for pub in kpath.glob("*.pub"):
             if key := read_key(pub.with_suffix("")):
@@ -173,7 +181,17 @@ def lookup_agent(
     return [paramiko_key_to_key(key) for key in keys]
 
 
-def encrypt(data: str, key: Key, path: Path | None = None) -> bytes:
+def encrypt(data: str, keys: Key | list[Key], path: Path | None = None) -> bytes:
+    if not isinstance(keys, Key):
+        n = len(keys)
+        if n > 1:
+            raise TooManyKeysError("too many keys", n, keys)
+        elif n == 0:
+            raise NoKeyError("cannot encrypt with no key")
+        (key,) = keys
+    else:
+        key = keys
+
     cypher = key.key
     result = key.header().encode("utf-8")
     result += b"\n"
@@ -269,6 +287,6 @@ class SecretPath(SecretPathBase):
 
     def write_text(self, data: str, *args, **kwargs) -> int:
         if not self.key:
-            raise RuntimeError(f"no key defined for '{self}'")
+            raise NoKeyError(f"no key defined for '{self}'")
         encrypted = encrypt(data, self.key)
         return super().write_bytes(encrypted)

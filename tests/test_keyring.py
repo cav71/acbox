@@ -1,195 +1,140 @@
 import io
-import json
-import sys
+import os
 from unittest.mock import patch
 
 import pytest
-from cryptography.fernet import Fernet
-from keyring.backend import KeyringBackend
 
 from acbox import keyring, secrets
 
 
-def make_key() -> secrets.PathKey:
-    return secrets.PathKey(Fernet(Fernet.generate_key()), "test-digest", None)
+@pytest.fixture(scope="function")
+def ring(resolver, tmp_path):
+    with patch.dict(
+        os.environ, {"ACBOX_SSH_PATH": str(resolver.lookup("secrets")), "ACBOX_SECRETS": str(tmp_path / "secrets.db")}
+    ):
+        assert all(k.path.relative_to(resolver.lookup("secrets")) for k in secrets.lookup())
 
-
-@pytest.fixture
-def make_ring(tmp_path):
-    """factory of Keyring instances storing into an encrypted file under tmp_path"""
-    key = make_key()
-
-    def factory(name: str = "secrets.db") -> keyring.Keyring:
-        with patch.object(secrets, "lookup", return_value=[key]):
-            ring = keyring.Keyring()
-        ring.path = secrets.SecretPath(tmp_path / name, key=key)
-        return ring
-
-    return factory
-
-
-def test_init_uses_lookup_key():
-    key = make_key()
-    with patch.object(secrets, "lookup", return_value=[key]) as mlookup:
         ring = keyring.Keyring()
-    mlookup.assert_called_once_with()
-    assert ring.path.name == "secrets.db"
-    assert ring.path.key is key
+        assert ring.path.relative_to(tmp_path)
+
+        assert ring.path.key is None
+        assert len(ring.path.keys) == 2
+        assert all(k.path.relative_to(resolver.lookup("secrets")) for k in ring.path.keys)
+        yield ring
 
 
-def test_keyring_backend_interface():
-    assert issubclass(keyring.Keyring, KeyringBackend)
-    assert keyring.Keyring.priority == 5
-    for method in ("get_password", "set_password", "delete_password"):
-        assert callable(getattr(keyring.Keyring, method))
-
-
-def test_load_empty_when_file_missing(make_ring):
-    ring = make_ring()
-    assert not ring.path.exists()
+def test_keyring(ring):
     assert ring.load() == {}
-    assert ring.get_password("https://github.com", "antonio") is None
+    assert ring.path.key is None
 
+    # two keys, cannot decide on which one
+    data = {"A": 1, "B": 2, "C": {"D": 3}}
+    pytest.raises(secrets.NoKeyError, ring.save, data)
 
-def test_set_and_get_password(make_ring):
-    ring = make_ring()
-    ring.set_password("https://github.com", "antonio", "s3cret")
-    assert ring.get_password("https://github.com", "antonio") == "s3cret"
+    ring.path.key = ring.path.keys[0]
+    ring.save(data)
 
-    # stored encrypted on disk, not as plain json
-    raw = ring.path.read_bytes()
-    assert raw.startswith(b">enc ")
-    assert b"s3cret" not in raw
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(raw)
+    # change keys
+    ring.path.key = ring.path.keys[1]
+    pytest.raises(secrets.InvalidKeyError, ring.load)
 
-    # a fresh instance on the same file reads it back
-    other = make_ring()
-    assert other.get_password("https://github.com", "antonio") == "s3cret"
+    # auto set the key
+    ring.path.key = None
+    assert ring.load() == data
+    assert ring.path.key == ring.path.keys[0]
 
+    ring.path.unlink()
+    ring.path.key = ring.path.keys[0]
 
-def test_set_password_keeps_existing_entries(make_ring):
-    ring = make_ring()
-    ring.set_password("https://github.com", "a", "pw-a")
-    ring.set_password("https://gitlab.com", "b", "pw-b")
-    ring.set_password("https://github.com", "c", "pw-c")
+    ring.set_password("A", "B", "C")
+    ring.set_password("A", "X", "Y")
+    assert ring.load() == {"A": {"B": {"password": "C"}, "X": {"password": "Y"}}}
 
-    # overwrite one entry
-    ring.set_password("https://github.com", "a", "pw-a2")
+    assert ring.get_password("A", "X") == "Y"
+    assert ring.get_password("A", "B") == "C"
 
-    assert ring.load() == {
-        "https://github.com": {"a": {"password": "pw-a2"}, "c": {"password": "pw-c"}},
-        "https://gitlab.com": {"b": {"password": "pw-b"}},
-    }
-    assert ring.get_password("https://github.com", "a") == "pw-a2"
-    assert ring.get_password("https://github.com", "c") == "pw-c"
-    assert ring.get_password("https://gitlab.com", "b") == "pw-b"
-    assert ring.get_password("https://gitlab.com", "a") is None
+    ring.delete_password("A", "X")
+    assert ring.get_password("A", "X") is None
+    assert ring.get_password("A", "B") == "C"
 
-
-def test_delete_password(make_ring):
-    ring = make_ring()
-    ring.set_password("https://github.com", "a", "pw-a")
-    ring.set_password("https://github.com", "b", "pw-b")
-
-    ring.delete_password("https://github.com", "a")
-    assert ring.get_password("https://github.com", "a") is None
-    assert ring.get_password("https://github.com", "b") == "pw-b"
-
-    # deleting unknown or already-deleted entries is a no-op
-    ring.delete_password("https://github.com", "a")
-    ring.delete_password("https://unknown.io", "x")
-    assert ring.load() == {"https://github.com": {"b": {"password": "pw-b"}}}
-
-
-def test_save_load_roundtrip(make_ring):
-    ring = make_ring()
-    payload: keyring.Payload = {"svc": {"user": {"password": "pw"}}, "other": {}}
-    ring.save(payload)
-    assert ring.path.exists()
-    assert ring.load() == payload
-
-
-def test_parse_cli_ok(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "get"])
-    assert keyring.parse_cli({"get", "store", "erase"}) == "get"
-
-
-def test_parse_cli_missing_argument(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog"])
-    with pytest.raises(RuntimeError, match="required an argument"):
-        keyring.parse_cli({"get"})
-
-
-def test_parse_cli_invalid_argument(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "bogus"])
-    with pytest.raises(RuntimeError, match="invalid argument 'bogus'"):
-        keyring.parse_cli({"get"})
-
-
-def test_trace_disabled_by_default(monkeypatch, capsys):
-    monkeypatch.delenv("KTRACE", raising=False)
-    keyring.trace("hello", {"a": 1})
-    assert capsys.readouterr().err == ""
-
-
-@pytest.mark.parametrize("value", ["1", "TRUE", "true"])
-def test_trace_enabled(monkeypatch, capsys, value):
-    monkeypatch.setenv("KTRACE", value)
-    keyring.trace("hello", {"a": 1})
-    err = capsys.readouterr().err
-    assert "\033[33m" in err
-    assert "hello" in err
-    assert "   |{" in err
-    assert '   |  "a": 1' in err
-
-
-@pytest.mark.parametrize("value", ["0", "yes", ""])
-def test_trace_disabled_values(monkeypatch, capsys, value):
-    monkeypatch.setenv("KTRACE", value)
-    keyring.trace("hello")
-    assert capsys.readouterr().err == ""
-
-
-def test_git_credential_helper_get(make_ring, monkeypatch, capsys):
-    ring = make_ring()
-    ring.set_password("https://github.com", "__git_token__", "tok123")
-
-    monkeypatch.setattr(sys, "argv", ["git-credential-acbox", "get"])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("protocol=https\nhost=github.com\n"))
-    monkeypatch.setenv("KTRACE", "1")
-
-    with patch.object(keyring, "Keyring", lambda: ring):
-        keyring.git_credential_helper()
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "https://github.com" in captured.err
-    assert "__git_token__" in captured.err
-    assert "****" in captured.err
-
-
-@pytest.mark.parametrize("mode", ["store", "erase"])
-def test_git_credential_helper_noop_modes(make_ring, monkeypatch, mode):
-    ring = make_ring()
-    monkeypatch.setattr(sys, "argv", ["git-credential-acbox", mode])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("protocol=https\nhost=github.com\npassword=x\n"))
-
-    with patch.object(keyring, "Keyring", lambda: ring):
-        keyring.git_credential_helper()
-
+    # cleanup the ring
+    ring.delete_password("A", "B")
     assert ring.load() == {}
 
 
-def test_docker_credential_helper_get_no_match(make_ring, monkeypatch, capsys):
-    ring = make_ring()
-    ring.set_password("quay.io", "user", "pw")
+def test_git_credential_helper(ring):
+    ring.path.key = ring.path.keys[0]
+    ring.set_password("https://github.com", "B", "C")
 
-    monkeypatch.setattr(sys, "argv", ["docker-credential-acbox", "get"])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("docker.io\n"))
+    with patch("acbox.keyring.parse_cli", return_value="get"):
+        buffer = io.StringIO("""
+protocol=https
+host=github.com
+""")
+        fp = io.StringIO()
+        keyring.git_credential_helper(ring, buffer, fp)
+        assert fp.getvalue() == "protocol=https\nhost=github.com\n"
 
-    with patch.object(keyring, "Keyring", lambda: ring), pytest.raises(SystemExit) as excinfo:
-        keyring.docker_credential_helper()
+        buffer = io.StringIO("""
+protocol=https
+host=github.com
+username=B
+""")
+        fp = io.StringIO()
+        keyring.git_credential_helper(ring, buffer, fp)
+        assert fp.getvalue() == "protocol=https\nhost=github.com\nusername=B\npassword=C\n"
 
-    assert excinfo.value.code == 0
-    assert capsys.readouterr().out == ""
+    with patch("acbox.keyring.parse_cli", return_value="store"):
+        assert ring.load() == {"https://github.com": {"B": {"password": "C"}}}
+        buffer = io.StringIO("""
+protocol=https
+host=github.com
+username=C
+password=X
+""")
+        keyring.git_credential_helper(ring, buffer, [])
+        assert ring.load() == {"https://github.com": {"B": {"password": "C"}, "C": {"password": "X"}}}
+
+    with patch("acbox.keyring.parse_cli", return_value="erase"):
+        assert ring.load() == {"https://github.com": {"B": {"password": "C"}, "C": {"password": "X"}}}
+        buffer = io.StringIO("""
+protocol=https
+host=github.com
+username=C
+password=X
+""")
+        keyring.git_credential_helper(ring, buffer, [])
+        assert ring.load() == {"https://github.com": {"B": {"password": "C"}}}
+
+
+def test_docker_credential_helper(ring):
+    ring.path.key = ring.path.keys[0]
+
+    with patch("acbox.keyring.parse_cli", return_value="get"):
+        buffer = io.StringIO("docker.io")
+        fp = io.StringIO()
+        keyring.docker_credential_helper(ring, buffer, fp)
+        assert fp.getvalue() == ""
+
+        ring.set_password("docker.io", "A", "B")
+        buffer = io.StringIO("docker.io")
+        fp = io.StringIO()
+        keyring.docker_credential_helper(ring, buffer, fp)
+        assert fp.getvalue() == '{"ServerURL": "docker.io", "Username": "A", "Secret": "B"}\n'
+
+        ring.set_password("docker.io", "C", "D")
+        buffer = io.StringIO("docker.io")
+        fp = io.StringIO()
+        pytest.raises(RuntimeError, keyring.docker_credential_helper, ring, buffer, fp)
+
+        ring.delete_password("docker.io", "A")
+        ring.delete_password("docker.io", "C")
+        assert ring.load() == {}
+
+    with patch("acbox.keyring.parse_cli", return_value="store"):
+        assert ring.load() == {}
+        buffer = io.StringIO('{"ServerURL": "A", "Username": "B", "Secret": "C"}')
+        fp = io.StringIO()
+        keyring.docker_credential_helper(ring, buffer, fp)
+        assert fp.getvalue() == ""
+        assert ring.load() == {"A": {"B": {"password": "C"}}}

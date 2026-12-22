@@ -3,7 +3,8 @@
 import json
 import os
 import sys
-from typing import TypeAlias, TypedDict
+from pathlib import Path
+from typing import TextIO, TypeAlias, TypedDict
 
 from keyring.backend import KeyringBackend
 
@@ -21,8 +22,9 @@ Payload: TypeAlias = dict[str, dict[str, PasswordEntry | dict]]
 class Keyring(KeyringBackend):
     priority = 5
 
-    def __init__(self, keys: list[secrets.Key] | None = None):
-        self.path = secrets.SecretPath("~/.ssh/secrets.db").expanduser()
+    def __init__(self, keys: list[secrets.Key] | None = None, path: Path | str | None = None):
+        path = path or os.getenv("ACBOX_SECRETS", "~/.ssh/secrets.db")
+        self.path = secrets.SecretPath(path).expanduser()
         self.path.keys = keys or secrets.lookup()
         if len(self.path.keys) == 1:
             self.path.key = self.path.keys[0]
@@ -48,10 +50,12 @@ class Keyring(KeyringBackend):
         data = self.load()
         if service in data and username in data[service]:
             del data[service][username]
+        if not data[service]:
+            del data[service]
         self.save(data)
 
 
-def trace(msg: str, data: dict | None = None, pre: str = "   |") -> None:
+def trace(msg: str, data: dict | list | None = None, pre: str = "   |") -> None:
     if os.getenv("KTRACE", "").upper() not in {"1", "TRUE"}:
         return
     txt = f"\033[33m{msg}\033[0m"
@@ -71,42 +75,52 @@ def parse_cli(allowed: set[str] | list[str]) -> str:
 
 # test:
 #   echo -e "protocol=https\nhost=github.com" | KTRACE=1 git-credential-acbox get
-def git_credential_helper():
+def git_credential_helper(ring: Keyring | None = None, buffer: TextIO | None = None, fp: TextIO = sys.stdout) -> None:
     mode = parse_cli({"get", "store", "erase"})
-    params = dict([l1.strip() for l1 in line.split("=")] for line in sys.stdin if line.strip())
+    lines = [line.strip() for line in (buffer or sys.stdin) if line.strip()]
+    params = dict([l1.strip() for l1 in line.partition("=")[::2]] for line in lines)
     trace(f"=> {mode=}", params)
 
-    username = params.get("usernane", os.getenv("USER"))
     service = f"{params['protocol']}://{params['host']}"
-    ring = Keyring()
+    username = params.get("username", os.getenv("USER")) or ""
+    password = params.get("password")
+
+    ring = ring or Keyring()
 
     match mode:
         case "get":
-            password = None
             for name in [username, "__gitlab_token__", "__git_token__"]:
                 if password := ring.get_password(service, name):
-                    username = name
+                    params["username"] = name
+                    params["password"] = password
                     break
-            trace(f"keyring: {service} | {username} | {password and '****'}")
 
         case "store":
             # sucesfully authenticated
-            # password = params.get("password")
-            pass
+            if username and password:
+                ring.set_password(service, username, password)
+            return
         case "erase":
             # delete credentials if auth fails
-            pass
+            if username:
+                ring.delete_password(service, username)
+            return
+
+    for key, value in params.items():
+        print(f"{key}={value}", file=fp)
 
 
 # test:
 #   echo -e "docker.io" | KTRACE=1 docker-credential-acbox get
-def docker_credential_helper():
+def docker_credential_helper(
+    ring: Keyring | None = None, buffer: TextIO | None = None, fp: TextIO = sys.stdout
+) -> None:
     mode = parse_cli({"get", "start"})
-    payload = sys.stdin.read().strip()
+    payload = (buffer or sys.stdin).read().strip()
 
     trace(f"=> {mode=} {payload=}")
 
-    ring = Keyring()
+    ring = ring or Keyring()
     data = ring.load()
 
     candidates = []
@@ -117,6 +131,8 @@ def docker_credential_helper():
             if password := ring.get_password(service, username):
                 candidates.append((username, password))
     trace(f"=> found {len(candidates)} credentials", candidates)
+    if len(candidates) > 1:
+        raise RuntimeError(f"found too many items for {payload=}")
 
     result = None
     if mode == "get" and candidates:
@@ -128,9 +144,7 @@ def docker_credential_helper():
 
     if result is not None:
         trace("<= returning", result)
-        print(json.dump(result))
-
-    sys.exit(0)
+        print(json.dumps(result), file=fp)
 
 
 if __name__ == "__main__":

@@ -121,14 +121,14 @@ def test_lookup_path_key(resolver):
     key2 = secrets.lookup(resolver.lookup("secrets/key.mldsa44-ed25519"))
     assert isinstance(key2, secrets.Key)
 
-    with patch.dict(os.environ, {"KPATH": str(resolver.lookup("secrets"))}):
+    with patch.dict(os.environ, {"ACBOX_SSH_PATH": str(resolver.lookup("secrets"))}):
         assert 2 == len(secrets.lookup())
         assert keycmp(key, secrets.lookup()[0])
         assert keycmp(key2, secrets.lookup()[1])
 
 
 def test_encrypt_path_key(resolver, roundtrip):
-    with patch.dict(os.environ, {"KPATH": str(resolver.lookup("secrets"))}):
+    with patch.dict(os.environ, {"ACBOX_SSH_PATH": str(resolver.lookup("secrets"))}):
         roundtrip(secrets.lookup)
 
 
@@ -154,7 +154,7 @@ def test_paramiko_roundtrip(agent, roundtrip):
 def test_side_by_side(agent, resolver):
     data = resolver.load("tomlcat.example.toml", mode="text")
 
-    with patch.dict(os.environ, {"KPATH": str(resolver.lookup("secrets"))}):
+    with patch.dict(os.environ, {"ACBOX_SSH_PATH": str(resolver.lookup("secrets"))}):
         (key1, _) = secrets.lookup()
     (key2, _) = secrets.lookup_agent()
 
@@ -179,7 +179,7 @@ def test_secretpath(resolver, agent, tmp_path):
     path = resolver.lookup("tomlcat.example.toml")
     data = path.read_text()
 
-    with patch.dict(os.environ, {"KPATH": str(resolver.lookup("secrets"))}):
+    with patch.dict(os.environ, {"ACBOX_SSH_PATH": str(resolver.lookup("secrets"))}):
         (key1, _) = secrets.lookup()
         (key2, _) = secrets.lookup_agent()
 
