@@ -96,9 +96,7 @@ def new_options(fn: MainFn) -> MainFn:
     fn = cloup.option_group(
         "encryption",
         click.option("-e", "--encrypted", is_flag=True, help="uses a private ssh key to descript the config file"),
-        click.option(
-            "--encrypted-path", type=click.Path(exists=False, dir_okay=False, resolve_path=True, path_type=Path)
-        ),
+        click.option("--key-path", type=click.Path(exists=False, dir_okay=False, resolve_path=True, path_type=Path)),
     )(fn)
 
     fn = click.option("-k", "--key", multiple=True)(fn)
@@ -109,8 +107,8 @@ def new_options(fn: MainFn) -> MainFn:
 
 @new_options.process
 def process_options(options: ArgsType) -> None:
-    key = secrets.lookup(options.encrypted_path) if (options.encrypted or options.decrypt) else None
-    options.config = secrets.SecretPath(options.config, key=key)
+    keys = secrets.lookup(options.key_path)
+    options.config = secrets.SecretPath(options.config, keys=keys)
 
 
 def tget(data: Mapping, key: str = "", pointer: bool = False) -> Any:
@@ -176,11 +174,7 @@ def main(args: ArgsType) -> None:
         \bacbox-tomlcat -k some-key secrets.toml
     """
     if args.encrypt:
-        if key := secrets.lookup(args.encrypted_path):
-            out = secrets.encrypt(args.config.read_text(), key=key)
-            print(out.decode("utf-8"))
-        else:
-            print(args.config.read_text())
+        print(secrets.encrypt(Path(args.config).read_text(), args.config.keys[0]).decode("utf-8"))
         return
     elif args.decrypt:
         print(args.config.read_text())

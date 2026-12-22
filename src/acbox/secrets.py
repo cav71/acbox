@@ -290,3 +290,18 @@ class SecretPath(SecretPathBase):
             raise NoKeyError(f"no key defined for '{self}'")
         encrypted = encrypt(data, self.key)
         return super().write_bytes(encrypted)
+
+
+if __name__ == "__main__":
+
+    def parse_cli(allowed: set[str] | list[str]) -> str:
+        if len(sys.argv) < 2:
+            raise RuntimeError(f"required an argument as '{', '.join(allowed)}'")
+        if sys.argv[1] not in allowed:
+            raise RuntimeError(f"invalid argument '{sys.argv[1]}'")
+        return sys.argv[1]
+
+    match parse_cli({"cat"}):
+        case "cat":
+            secrets = SecretPath(sys.argv[2], keys=lookup())
+            print(secrets.read_text())
