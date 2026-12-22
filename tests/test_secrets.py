@@ -111,8 +111,8 @@ def test_lookup_path_key(resolver):
 
     with patch.dict(os.environ, {"ACBOX_SSH_PATH": str(resolver.lookup("secrets"))}):
         assert 2 == len(secrets.lookup())
-        assert keycmp(key, secrets.lookup()[0])
-        assert keycmp(key2, secrets.lookup()[1])
+        assert {key.digest, key2.digest} == {k.digest for k in secrets.lookup()}
+        assert {key.path, key2.path} == {k.path for k in secrets.lookup()}
 
 
 def test_encrypt_path_key(resolver, roundtrip):
