@@ -1,3 +1,5 @@
 # Mark binary files to prevent line ending conversion
 tests/data/secrets/key binary
 tests/data/secrets/key.pub binary
+tests/data/secrets/key.mldsa44-ed25519 binary
+tests/data/secrets/key.mldsa44-ed25519.pub binary
