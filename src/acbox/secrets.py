@@ -119,11 +119,11 @@ def read_key(path: Path) -> PathKey | None:
 
 
 @overload
-def lookup(path: None = None) -> list[PathKey]: ...
+def lookup(path: Path | str) -> PathKey | None: ...
 
 
 @overload
-def lookup(path: Path | str) -> None | PathKey: ...
+def lookup(path: None = None) -> list[PathKey]: ...
 
 
 def lookup(path: Path | str | None = None) -> list[PathKey] | PathKey | None:
