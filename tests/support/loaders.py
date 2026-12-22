@@ -25,7 +25,7 @@ def loadmod(path: Path | str) -> ModuleType:
     return module
 
 
-@pytest.fixture(scope="function")
+@pytest.fixture(scope="module")
 def resolver(request):
     """return a resolver object to lookup for test data
 

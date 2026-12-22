@@ -1,13 +1,12 @@
+import os
 import re
-from pathlib import Path
+import subprocess
 from unittest.mock import patch
 
 import paramiko
 import pytest
-from cryptography.fernet import InvalidToken
 
 from acbox import secrets
-from acbox.run1 import runc
 
 COMMENT = "test-key-for-debug"
 
@@ -26,39 +25,50 @@ def keycmp(left, right):
 @pytest.fixture(scope="function")
 def roundtrip(resolver):
 
-    def callme(key):
+    def callme(lookup):
         path = resolver.lookup("tomlcat.example.toml")
-        assert not key.is_encrypted(path)
+        key1, key2 = lookup()
+
+        assert not key1.is_encrypted(path)
+        assert not key2.is_encrypted(path)
 
         # encrypt
-        encrypted = secrets.encrypt(path.read_text(), key)
-        assert key.is_encrypted(encrypted)
+        encrypted = secrets.encrypt(path.read_text(), key1)
+        assert key1.is_encrypted(encrypted)
         assert encrypted != path.read_text()
+        assert not key2.is_encrypted(path)
+
+        # cannot decrypt with wrong key
+        pytest.raises(secrets.InvalidKeyError, secrets.decrypt, encrypted, key2)
 
         # verify decrypted content
-        found = secrets.decrypt(encrypted, key)
+        found = secrets.decrypt(encrypted, key1)
+        assert found == path.read_text()
+        found = secrets.decrypt(encrypted, [key1, key2])
         assert found == path.read_text()
 
     yield callme
 
 
 @pytest.fixture(scope="module")
-def agent(tmp_path_factory):
-    keydir = tmp_path_factory.mktemp("keys")
-    keypath = keydir / "test-key"
+def agent(tmp_path_factory, resolver):
+    sockfile = str(tmp_path_factory.mktemp("run") / "fp.sock")
+    server = subprocess.Popen(["ssh-agent", "-a", sockfile, "-D"], stdout=subprocess.DEVNULL)
+    import time
 
-    runc(["ssh-keygen", "-t", "ed25519", "-N", "", "-f", keypath, "-C", COMMENT], stdout="null")
-
-    keys = paramiko.Agent().get_keys()
-    assert all(key.comment != COMMENT for key in keys), f"there's a key='{COMMENT}' in the agent already"
-    runc(["ssh-add", keypath], stderr="null")
-
-    try:
+    time.sleep(1)
+    with patch.dict(os.environ, {"SSH_AUTH_SOCK": sockfile}):
+        assert not paramiko.Agent().get_keys()
+        subprocess.check_call(["ssh-add", str(resolver.lookup("secrets/key.mldsa44-ed25519"))])
+        assert len(paramiko.Agent().get_keys()) == 1
+        subprocess.check_call(["ssh-add", str(resolver.lookup("secrets/key"))])
         agent = paramiko.Agent()
-        assert any(key.comment == COMMENT for key in agent.get_keys())
-        yield agent
-    finally:
-        runc(["ssh-add", "-d", keypath], stderr="null")
+        assert len(paramiko.Agent().get_keys()) == 2
+
+        try:
+            yield agent
+        finally:
+            server.kill()
 
 
 def test_read_path_key(resolver):
@@ -74,7 +84,26 @@ def test_read_path_key(resolver):
 
     assert keycmp(
         {
-            "digest": "0fb3f9bb57b2deec00f7783879ddaac0976de7304096c2aa74e876369c2bcad3",
+            "digest": "57be857df29736df7143bf03e7e73bb1de3049917c90ea6103c1ad202df09fcf",
+            "key": key.key,
+            "path": path,
+        },
+        key,
+    )
+
+    # another key
+    path = resolver.lookup("secrets/key.mldsa44-ed25519.pub")
+    key = secrets.read_key(path)
+    assert key is None
+
+    path = resolver.lookup("secrets/key.mldsa44-ed25519")
+    key = secrets.read_key(path)
+    assert isinstance(key, secrets.Key)
+    assert re.search(f"^>enc [a-fA-F0-9]+ {re.escape(str(path))}$", key.header())
+
+    assert keycmp(
+        {
+            "digest": "d0f5f7a46508e7cab7fd76c7d82c564d3589295791fe1bbdbe6c1e83e1fc78a2",
             "key": key.key,
             "path": path,
         },
@@ -89,41 +118,45 @@ def test_lookup_path_key(resolver):
     key = secrets.lookup(resolver.lookup("secrets/key"))
     assert isinstance(key, secrets.Key)
 
-    with patch.object(Path, "expanduser", return_value=resolver.lookup("secrets")):
-        assert 1 == len(secrets.lookup())
+    key2 = secrets.lookup(resolver.lookup("secrets/key.mldsa44-ed25519"))
+    assert isinstance(key2, secrets.Key)
+
+    with patch.dict(os.environ, {"KPATH": str(resolver.lookup("secrets"))}):
+        assert 2 == len(secrets.lookup())
         assert keycmp(key, secrets.lookup()[0])
+        assert keycmp(key2, secrets.lookup()[1])
 
 
 def test_encrypt_path_key(resolver, roundtrip):
-    key = secrets.lookup(resolver.lookup("secrets/key"))
-    with patch.object(Path, "expanduser", return_value=resolver.lookup("secrets")):
-        roundtrip(key)
+    with patch.dict(os.environ, {"KPATH": str(resolver.lookup("secrets"))}):
+        roundtrip(secrets.lookup)
 
 
 @pytest.mark.manual
 def test_paramiko_lookup_agent_key(agent):
     # won't find this index in the stored keys
     assert None is secrets.lookup_agent(9999, agent)
+    assert None is secrets.lookup_agent("xewde", agent)
 
     # lookup by comment...
-    (key,) = secrets.lookup_agent(COMMENT, agent)
-    assert key.agent_key.comment == COMMENT
-    assert re.search(f"^>enc-agent [a-fA-F0-9]+ {COMMENT}$", key.header())
+    for comment in ["test-key-mldsa44", "test-key-ed25519"]:
+        key = secrets.lookup_agent(comment, agent)
+        assert key.agent_key.comment == comment
+        assert re.search(f"^>enc-agent [a-fA-F0-9]+ {comment}$", key.header())
 
 
 @pytest.mark.manual
 def test_paramiko_roundtrip(agent, roundtrip):
-    (key,) = secrets.lookup_agent(COMMENT, agent)
-    roundtrip(key)
+    roundtrip(secrets.lookup_agent)
 
 
 @pytest.mark.manual
 def test_side_by_side(agent, resolver):
     data = resolver.load("tomlcat.example.toml", mode="text")
 
-    with patch.object(Path, "expanduser", return_value=resolver.lookup("secrets")):
-        (key1,) = secrets.lookup()
-    (key2,) = secrets.lookup_agent()
+    with patch.dict(os.environ, {"KPATH": str(resolver.lookup("secrets"))}):
+        (key1, _) = secrets.lookup()
+    (key2, _) = secrets.lookup_agent()
 
     encrypted1 = secrets.encrypt(data, key1)
     decrypted1 = secrets.decrypt(encrypted1, key1)
@@ -134,8 +167,8 @@ def test_side_by_side(agent, resolver):
     assert encrypted1 != encrypted2
     assert decrypted1 == decrypted2
 
-    pytest.raises(InvalidToken, secrets.decrypt, encrypted1, key2)
-    pytest.raises(InvalidToken, secrets.decrypt, encrypted2, key1)
+    pytest.raises(secrets.InvalidKeyError, secrets.decrypt, encrypted1, key2)
+    pytest.raises(secrets.InvalidKeyError, secrets.decrypt, encrypted2, key1)
 
 
 @pytest.mark.agent
@@ -146,9 +179,9 @@ def test_secretpath(resolver, agent, tmp_path):
     path = resolver.lookup("tomlcat.example.toml")
     data = path.read_text()
 
-    with patch.object(Path, "expanduser", return_value=resolver.lookup("secrets")):
-        (key1,) = secrets.lookup()
-        (key2,) = secrets.lookup_agent()
+    with patch.dict(os.environ, {"KPATH": str(resolver.lookup("secrets"))}):
+        (key1, _) = secrets.lookup()
+        (key2, _) = secrets.lookup_agent()
 
         epath1 = tmp_path / "encrypted1.dat"
         secrets.SecretPath(epath1, key=key1).write_text(data)
@@ -157,18 +190,18 @@ def test_secretpath(resolver, agent, tmp_path):
         secrets.SecretPath(epath2, key=key2).write_text(data)
 
         # reading with the wrong key
-        pytest.raises(InvalidToken, secrets.SecretPath(epath1, key=key2).read_text)
+        pytest.raises(secrets.InvalidKeyError, secrets.SecretPath(epath1, key=key2).read_text)
         data1 = secrets.SecretPath(epath1, key=key1).read_text()
         assert data1 == data
 
-        pytest.raises(InvalidToken, secrets.SecretPath(epath2, key=key1).read_text)
+        pytest.raises(secrets.InvalidKeyError, secrets.SecretPath(epath2, key=key1).read_text)
         data2 = secrets.SecretPath(epath2, key=key2).read_text()
         assert data2 == data
 
         # checking a slight different calling path
         spath = secrets.SecretPath(epath1)
         spath.key = key2
-        pytest.raises(InvalidToken, spath.read_text)
+        pytest.raises(secrets.InvalidKeyError, spath.read_text)
 
         spath.key = key1
         data1 = spath.read_text()

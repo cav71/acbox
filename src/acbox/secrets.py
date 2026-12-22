@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import dataclasses as dc
 import hashlib
+import os
 import sys
 from abc import ABC, abstractmethod
 from pathlib import Path, PosixPath, WindowsPath
@@ -21,6 +22,14 @@ def file_digest(path: Path) -> str:
     return h.hexdigest()
 
 
+class SecretException(Exception):
+    pass
+
+
+class InvalidKeyError(SecretException):
+    pass
+
+
 @dc.dataclass
 class Key(ABC):
     key: Fernet
@@ -30,6 +39,13 @@ class Key(ABC):
     @abstractmethod
     def header(self) -> str:
         return NotImplemented
+
+    def match(self, header: str | bytes) -> bool:
+        text = header.decode("utf-8") if isinstance(header, bytes) else header
+        if not text.startswith(self._tag):
+            return False
+        digest = text[len(self._tag) + 1 :].partition(" ")[0]
+        return digest == self.digest
 
     def is_encrypted(self, data: bytes | str | Path) -> str | None:
         content = (
@@ -112,8 +128,9 @@ def lookup(path: Path | str) -> None | PathKey: ...
 
 def lookup(path: Path | str | None = None) -> list[PathKey] | PathKey | None:
     if not path:
+        kpath = Path(os.getenv("KPATH", "~/.ssh")).expanduser().resolve()
         result = []
-        for pub in Path("~/.ssh").expanduser().resolve().glob("*.pub"):
+        for pub in kpath.glob("*.pub"):
             if key := read_key(pub.with_suffix("")):
                 result.append(key)
         return result
@@ -130,11 +147,11 @@ def paramiko_key_to_key(agent_key: AgentKey) -> ParamikoKey:
 
 
 @overload
-def lookup_agent(comment_or_index: None = None) -> list[ParamikoKey]: ...
+def lookup_agent(comment_or_index: str | int) -> ParamikoKey | None: ...
 
 
 @overload
-def lookup_agent(comment_or_index: int) -> None | ParamikoKey: ...
+def lookup_agent(comment_or_index: None = None) -> list[ParamikoKey]: ...
 
 
 def lookup_agent(
@@ -144,15 +161,16 @@ def lookup_agent(
 
     if isinstance(comment_or_index, int):
         return keys[comment_or_index] if comment_or_index < len(keys) else None
+    if isinstance(comment_or_index, str):
+        found = [paramiko_key_to_key(item) for item in keys if item.comment == comment_or_index]
+        if not found:
+            return None
+        elif len(found) > 1:
+            raise InvalidKeyError(f"found {len(found)} keys with '{comment_or_index}'")
+        else:
+            return found[0]
 
-    result = []
-    for item in keys:
-        if comment_or_index is None:
-            result.append(item)
-            break
-        if item.comment == comment_or_index:
-            result.append(item)
-    return [paramiko_key_to_key(key) for key in result] if result else None
+    return [paramiko_key_to_key(key) for key in keys]
 
 
 def encrypt(data: str, key: Key, path: Path | None = None) -> bytes:
@@ -165,12 +183,16 @@ def encrypt(data: str, key: Key, path: Path | None = None) -> bytes:
     return result
 
 
-def decrypt(content: bytes, key: Key | None) -> str:
-    if not key:
+def decrypt(content: bytes, keys: Key | list[Key] | None) -> str:
+    if not keys:
         return content.decode("utf-8")
+
     header, _, data = content.partition(b"\n")
-    # if header and (match := key.match(header)) is False:
-    #    raise RuntimeError("no encrypted or matching header")
+    for key in [keys] if isinstance(keys, Key) else keys:
+        if key.match(header):
+            break
+    else:
+        raise InvalidKeyError("no encrypted or matching header")
     # if match is None:
     #    return (b"\n".join([header, data])).decode("utf-8")
     cypher = key.key
