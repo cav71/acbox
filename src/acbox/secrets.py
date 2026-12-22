@@ -110,7 +110,7 @@ class PathKey(Key):
 
 def read_key(path: Path) -> PathKey | None:
     lines: list[str] | None = None
-    for line in path.read_text().split("\n"):
+    for line in path.read_text().replace("\r", "").split("\n"):
         if line == "-----BEGIN OPENSSH PRIVATE KEY-----" and lines is None:
             lines = []
             continue
