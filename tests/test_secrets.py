@@ -82,14 +82,8 @@ def test_read_path_key(resolver):
     assert isinstance(key, secrets.Key)
     assert re.search(f"^>enc [a-fA-F0-9]+ {re.escape(str(path))}$", key.header())
 
-    assert keycmp(
-        {
-            "digest": "57be857df29736df7143bf03e7e73bb1de3049917c90ea6103c1ad202df09fcf",
-            "key": key.key,
-            "path": path,
-        },
-        key,
-    )
+    assert key.digest == "57be857df29736df7143bf03e7e73bb1de3049917c90ea6103c1ad202df09fcf"
+    assert key.path == path
 
     # another key
     path = resolver.lookup("secrets/key.mldsa44-ed25519.pub")
@@ -101,14 +95,8 @@ def test_read_path_key(resolver):
     assert isinstance(key, secrets.Key)
     assert re.search(f"^>enc [a-fA-F0-9]+ {re.escape(str(path))}$", key.header())
 
-    assert keycmp(
-        {
-            "digest": "d0f5f7a46508e7cab7fd76c7d82c564d3589295791fe1bbdbe6c1e83e1fc78a2",
-            "key": key.key,
-            "path": path,
-        },
-        key,
-    )
+    assert key.digest == "d0f5f7a46508e7cab7fd76c7d82c564d3589295791fe1bbdbe6c1e83e1fc78a2"
+    assert key.path == path
 
 
 def test_lookup_path_key(resolver):
