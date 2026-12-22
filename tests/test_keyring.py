@@ -20,7 +20,7 @@ def make_ring(tmp_path):
     key = make_key()
 
     def factory(name: str = "secrets.db") -> keyring.Keyring:
-        with patch.object(secrets, "lookup", return_value=key):
+        with patch.object(secrets, "lookup", return_value=[key]):
             ring = keyring.Keyring()
         ring.path = secrets.SecretPath(tmp_path / name, key=key)
         return ring
@@ -30,7 +30,7 @@ def make_ring(tmp_path):
 
 def test_init_uses_lookup_key():
     key = make_key()
-    with patch.object(secrets, "lookup", return_value=key) as mlookup:
+    with patch.object(secrets, "lookup", return_value=[key]) as mlookup:
         ring = keyring.Keyring()
     mlookup.assert_called_once_with()
     assert ring.path.name == "secrets.db"

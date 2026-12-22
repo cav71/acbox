@@ -183,20 +183,21 @@ def encrypt(data: str, key: Key, path: Path | None = None) -> bytes:
     return result
 
 
-def decrypt(content: bytes, keys: Key | list[Key] | None) -> str:
-    if not keys:
-        return content.decode("utf-8")
-
+def _decrypt(content: bytes, keys: Key | list[Key]) -> tuple[Key, str]:
     header, _, data = content.partition(b"\n")
     for key in [keys] if isinstance(keys, Key) else keys:
         if key.match(header):
             break
     else:
         raise InvalidKeyError("no encrypted or matching header")
-    # if match is None:
-    #    return (b"\n".join([header, data])).decode("utf-8")
     cypher = key.key
-    return cypher.decrypt(data).decode("utf-8")
+    return key, cypher.decrypt(data).decode("utf-8")
+
+
+def decrypt(content: bytes, keys: Key | list[Key] | None) -> str:
+    if not keys:
+        return content.decode("utf-8")
+    return _decrypt(content, keys)[1]
 
 
 if sys.version_info < (3, 12):
@@ -212,12 +213,15 @@ else:
 class SecretPath(SecretPathBase):
     def __new__(cls, *args, **kwargs):
         key: Fernet | None = kwargs.pop("key", None)
+        keys: list[Fernet] = kwargs.pop("keys", [])
         instance = super().__new__(cls, *args)
         instance.key = key
+        instance.keys = keys
         return instance
 
     def __init__(self, *args, **kwargs):
         self.key = kwargs.pop("key", None) or self.key
+        self.keys = kwargs.pop("keys", None) or self.keys
         if sys.version_info < (3, 12):
             pass
         else:
@@ -226,31 +230,41 @@ class SecretPath(SecretPathBase):
     @classmethod
     def _from_parts(cls, args, **kwargs):
         key = kwargs.pop("key", None)
+        keys = kwargs.pop("keys", None)
         instance = super()._from_parts(args)
         instance.key = key
+        instance.keys = keys
         return instance
 
     def _make_child_relpath(self, part):
         ret = super()._make_child_relpath(part)
         ret.key = self.key
+        ret.keys = self.keys
         return ret
 
     def with_segments(self, *pathsegments):
         ret = super().with_segments(*pathsegments)
         ret.key = ret.key or self.key
+        ret.keys = ret.keys or self.keys
         return ret
 
     def expanduser(self):
         ret = super().expanduser()
         ret.key = self.key
+        ret.keys = self.keys
         return ret
 
     def resolve(self, *args, **kwargs):
         ret = super().resolve(*args, **kwargs)
         ret.key = self.key
+        ret.keys = self.keys
         return ret
 
     def read_text(self, *args, **kwargs) -> str:
+        if not self.key:
+            key, content = _decrypt(super().read_bytes(*args, **kwargs), self.keys)
+            self.key = key
+            return content
         return decrypt(super().read_bytes(*args, **kwargs), self.key)
 
     def write_text(self, data: str, *args, **kwargs) -> int:

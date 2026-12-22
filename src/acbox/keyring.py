@@ -21,9 +21,11 @@ Payload: TypeAlias = dict[str, dict[str, PasswordEntry | dict]]
 class Keyring(KeyringBackend):
     priority = 5
 
-    def __init__(self):
+    def __init__(self, keys: list[secrets.Key] | None = None):
         self.path = secrets.SecretPath("~/.ssh/secrets.db").expanduser()
-        self.path.key = secrets.lookup()
+        self.path.keys = keys or secrets.lookup()
+        if len(self.path.keys) == 1:
+            self.path.key = self.path.keys[0]
 
     def load(self) -> Payload:
         return json.loads(self.path.read_text()) if self.path.exists() else {}
