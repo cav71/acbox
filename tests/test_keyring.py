@@ -26,12 +26,17 @@ def ring(resolver, tmp_path):
 def test_keyring(ring):
     assert ring.load() == {}
     assert ring.path.key is None
+    assert len(ring.path.keys) == 2
 
-    # two keys, cannot decide on which one
+    keys = ring.path.keys
+    ring.path.keys = None
+
+    # two keys, we default to the first
     data = {"A": 1, "B": 2, "C": {"D": 3}}
     pytest.raises(secrets.NoKeyError, ring.save, data)
 
-    ring.path.key = ring.path.keys[0]
+    ring.path.keys = keys
+    ring.path.key = keys[0]
     ring.save(data)
 
     # change keys

@@ -1,5 +1,19 @@
-# enable with: PYTHON_KEYRING_BACKEND=acbox.keyring.Keyring
-# git config --global credential.helper acbox
+# Keyring support:
+#   PYTHON_KEYRING_BACKEND=acbox.keyring.Keyring
+#   or
+#   in ~/.config/python_keyring/keyringrc.cfg
+#   [backend]
+#   default-keyring = acbox.keyring.Keyring
+#
+# Git credentials:
+#   git config --global credential.helper acbox
+#
+# Docker credential:
+#   ~/.docker/config.json
+#   credsStore = acbox
+#
+# Dump:
+#   python -m acbox.keyring cat
 import json
 import os
 import sys
@@ -79,17 +93,18 @@ def git_credential_helper(ring: Keyring | None = None, buffer: TextIO | None = N
     mode = parse_cli({"get", "store", "erase"})
     lines = [line.strip() for line in (buffer or sys.stdin) if line.strip()]
     params = dict([l1.strip() for l1 in line.partition("=")[::2]] for line in lines)
-    trace(f"=> {mode=}", params)
 
     service = f"{params['protocol']}://{params['host']}"
     username = params.get("username", os.getenv("USER")) or ""
     password = params.get("password")
 
+    trace(f"=> {mode=} {username=} {service=}", params)
+
     ring = ring or Keyring()
 
     match mode:
         case "get":
-            for name in [username, "__gitlab_token__", "__git_token__"]:
+            for name in [username, "__token__", "__gitlab_token__", "__git_token__"]:
                 if password := ring.get_password(service, name):
                     params["username"] = name
                     params["password"] = password

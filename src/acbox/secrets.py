@@ -286,6 +286,8 @@ class SecretPath(SecretPathBase):
         return decrypt(super().read_bytes(*args, **kwargs), self.key)
 
     def write_text(self, data: str, *args, **kwargs) -> int:
+        if not self.key and self.keys:
+            self.key = self.keys[0]
         if not self.key:
             raise NoKeyError(f"no key defined for '{self}'")
         encrypted = encrypt(data, self.key)
