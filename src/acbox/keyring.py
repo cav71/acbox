@@ -14,6 +14,7 @@
 #
 # Dump:
 #   python -m acbox.keyring cat
+import argparse
 import copy
 import json
 import os
@@ -206,9 +207,17 @@ def docker_credential_helper(
         ring.set_password(pdata["ServerURL"], pdata["Username"], pdata["Secret"])
 
 
-if __name__ == "__main__":
-    ring = Keyring()
-    match parse_cli({"ls", "list", "cat"}):
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=["ls", "list", "cat"])
+    parser.add_argument("path", type=Path)
+    parser.add_argument("-i", "--identity", type=Path)
+    args = parser.parse_args()
+
+    keys = [secrets.lookup(args.identity)] if args.identity else None
+    ring = Keyring(keys=keys)
+
+    match args.mode:
         case "cat":
             print(f"> {ring.path}")
             print(json.dumps(ring.load(), indent=2))
@@ -222,3 +231,7 @@ if __name__ == "__main__":
                     width = max(width, len(service))
             for index, (service, username) in enumerate(result):
                 print(f"{index:>3}, {service:{width}} | {username}")
+
+
+if __name__ == "__main__":
+    main()
