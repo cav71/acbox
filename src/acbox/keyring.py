@@ -104,7 +104,8 @@ def trace(msg: str, data: dict | list | None = None, pre: str = "   |") -> None:
             data = anonymize1(data)
         dtxt = indent(json.dumps(data, indent=2), pre)
         txt += f"\n\033[33m{dtxt}\033[0m"
-    print(txt, file=sys.stderr)
+    if ktracelevel():
+        print(txt, file=sys.stderr)
 
 
 def parse_cli(allowed: set[str] | list[str]) -> str:
@@ -169,7 +170,7 @@ def git_credential_helper(ring: Keyring | None = None, buffer: TextIO | None = N
 def docker_credential_helper(
     ring: Keyring | None = None, buffer: TextIO | None = None, fp: TextIO = sys.stdout
 ) -> None:
-    mode = parse_cli({"get", "start"})
+    mode = parse_cli({"get", "start", "store"})
     payload = (buffer or sys.stdin).read().strip()
 
     trace(f"=> {mode=} {payload=}")
