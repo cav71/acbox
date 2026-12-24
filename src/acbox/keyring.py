@@ -14,6 +14,7 @@
 #
 # Dump:
 #   python -m acbox.keyring cat
+import copy
 import json
 import os
 import sys
@@ -49,6 +50,13 @@ class Keyring(KeyringBackend):
     def save(self, data: Payload) -> None:
         self.path.write_text(json.dumps(data))
 
+    def list_entries(self) -> list[tuple[str, str]]:
+        result = []
+        for service, data in self.load().items():
+            for username in data:
+                result.append((service, username))
+        return result
+
     def get_password(self, service: str, username: str) -> str | None:
         data = self.load()
         return data.get(service, {}).get(username, {}).get("password")
@@ -69,11 +77,31 @@ class Keyring(KeyringBackend):
         self.save(data)
 
 
+def ktracelevel() -> int:
+    txt = os.getenv("KTRACE", "")
+    if txt.upper() == "TRUE":
+        return 1
+    if txt.isdigit():
+        return int(txt)
+    return 0
+
+
+def anonymize1(data: dict) -> dict:
+    data = copy.deepcopy(data)
+    for s in {"Secret", "password"} & set(data):
+        data[s] = "****"
+    return data
+
+
+def anonymize2(data: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(u, "****" if ktracelevel() < 2 else p) for u, p in data]
+
+
 def trace(msg: str, data: dict | list | None = None, pre: str = "   |") -> None:
-    if os.getenv("KTRACE", "").upper() not in {"1", "TRUE"}:
-        return
     txt = f"\033[33m{msg}\033[0m"
     if data is not None:
+        if ktracelevel() < 2 and isinstance(data, dict):
+            data = anonymize1(data)
         dtxt = indent(json.dumps(data, indent=2), pre)
         txt += f"\n\033[33m{dtxt}\033[0m"
     print(txt, file=sys.stderr)
@@ -101,6 +129,7 @@ def git_credential_helper(ring: Keyring | None = None, buffer: TextIO | None = N
     trace(f"=> {mode=} {username=} {service=}", params)
 
     ring = ring or Keyring()
+    trace(f"=> path={ring.path}")
 
     match mode:
         case "get":
@@ -113,14 +142,24 @@ def git_credential_helper(ring: Keyring | None = None, buffer: TextIO | None = N
         case "store":
             # sucesfully authenticated
             if username and password:
+                trace(
+                    "<= storing {service=} {username=}",
+                    {
+                        "service": service,
+                        "username": username,
+                        "password": password,
+                    },
+                )
                 ring.set_password(service, username, password)
             return
         case "erase":
             # delete credentials if auth fails
             if username:
+                trace("<= deleting {service=} {username=}")
                 ring.delete_password(service, username)
             return
 
+    trace("<= sending", params)
     for key, value in params.items():
         print(f"{key}={value}", file=fp)
 
@@ -136,6 +175,8 @@ def docker_credential_helper(
     trace(f"=> {mode=} {payload=}")
 
     ring = ring or Keyring()
+    trace(f"=> path={ring.path}")
+
     data = ring.load()
 
     candidates = []
@@ -145,21 +186,23 @@ def docker_credential_helper(
         for username in data[service]:
             if password := ring.get_password(service, username):
                 candidates.append((username, password))
-    trace(f"=> found {len(candidates)} credentials", candidates)
+
+    trace(f"=> found {len(candidates)} credentials", anonymize2(candidates))
     if len(candidates) > 1:
         raise RuntimeError(f"found too many items for {payload=}")
 
     result = None
     if mode == "get" and candidates:
         username, password = candidates[0]
+        trace(f"=> {mode=} service={payload} {username=}")
         result = {"ServerURL": payload, "Username": username, "Secret": password}
+
+        trace("<= sending", result)
+        print(json.dumps(result), file=fp)
     elif mode == "store":
         pdata = json.loads(payload)
+        trace("<= storing service={pdata['ServerURL']} username={pdata['Username']}", pdata)
         ring.set_password(pdata["ServerURL"], pdata["Username"], pdata["Secret"])
-
-    if result is not None:
-        trace("<= returning", result)
-        print(json.dumps(result), file=fp)
 
 
 if __name__ == "__main__":
